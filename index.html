@@ -254,21 +254,36 @@
   var lastStrokeID = null;
   var lastPoint = null;
 
-  function drawStroke(points, color, width, strokeID) {
+  // The phone's board is portrait; mapping x/y straight onto a 16:9 screen
+  // stretched every drawing. With the sender's aspect ratio the board is
+  // letterboxed into the largest centered rect of that shape instead.
+  function boardRect(aspect) {
+    var W = whiteboardCanvas.width, H = whiteboardCanvas.height;
+    if (!aspect || !(aspect > 0)) return { x: 0, y: 0, w: W, h: H };
+    var w = W, h = W / aspect;
+    if (h > H) { h = H; w = H * aspect; }
+    return { x: (W - w) / 2, y: (H - h) / 2, w: w, h: h };
+  }
+
+  function drawStroke(points, color, width, strokeID, erase, aspect) {
     setIdleVisible(false);
     whiteboardCanvas.style.display = 'block';
     if (!points || points.length === 0) return;
 
-    whiteboardCtx.strokeStyle = color || '#FFFFFF';
+    // Erasing cuts the stroke out of the canvas rather than painting a color
+    // that never quite matches the TV background.
+    whiteboardCtx.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
+    whiteboardCtx.strokeStyle = erase ? '#000000' : (color || '#FFFFFF');
     whiteboardCtx.lineWidth = width || 4;
     whiteboardCtx.lineCap = 'round';
     whiteboardCtx.lineJoin = 'round';
 
+    var rect = boardRect(aspect);
     var scaled = [];
     for (var i = 0; i < points.length; i++) {
       scaled.push({
-        x: points[i].x * whiteboardCanvas.width,
-        y: points[i].y * whiteboardCanvas.height
+        x: rect.x + points[i].x * rect.w,
+        y: rect.y + points[i].y * rect.h
       });
     }
 
@@ -294,6 +309,7 @@
       }
     }
     whiteboardCtx.stroke();
+    whiteboardCtx.globalCompositeOperation = 'source-over';
 
     lastStrokeID = strokeID;
     lastPoint = scaled[scaled.length - 1];
@@ -305,6 +321,12 @@
     lastPoint = null;
   }
 
+  // Takes the board off screen so it never sits over media cast afterwards.
+  function hideWhiteboard() {
+    clearWhiteboard();
+    whiteboardCanvas.style.display = 'none';
+  }
+
 
   // MARK: - Cast receiver bootstrap
 
@@ -313,8 +335,13 @@
 
   context.addCustomMessageListener(WHITEBOARD_NAMESPACE, function (event) {
     var data = event.data || {};
-    if (data.action === 'STROKE') drawStroke(data.points, data.color, data.width, data.stroke);
+    if (data.action === 'STROKE') drawStroke(data.points, data.color, data.width, data.stroke, data.erase, data.aspect);
     else if (data.action === 'CLEAR') clearWhiteboard();
+    else if (data.action === 'HIDE') {
+      hideWhiteboard();
+      var state = cast.framework.CastReceiverContext.getInstance().getPlayerManager().getPlayerState();
+      if (state === cast.framework.messages.PlayerState.IDLE) setIdleVisible(true);
+    }
   });
 
   // Status wiring is cosmetic — never let a failure here stop `start()`.
@@ -347,6 +374,9 @@
     // so missing the event would leave it covering the media.
     playerManager.addEventListener(events.PLAYER_LOADING, function () {
       setIdleVisible(false);
+      // New media replaces whatever was drawn, even from older senders that
+      // never send HIDE.
+      hideWhiteboard();
     });
 
     playerManager.addEventListener(events.PLAYER_LOAD_COMPLETE, function () {
